@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+use Happenv\QueuePrefork\OpcacheHeadroom;
+
+covers(OpcacheHeadroom::class);
+
+/**
+ * @return array<string, mixed>
+ */
+function opcacheStatus(int $usedMb = 100, int $freeMb = 156, int $wastedMb = 0, int $keys = 6_000, int $maxKeys = 130_987, int $stringsUsedMb = 10, int $stringsBufferMb = 32): array
+{
+    $mb = 1_048_576;
+
+    return [
+        'memory_usage' => ['used_memory' => $usedMb * $mb, 'free_memory' => $freeMb * $mb, 'wasted_memory' => $wastedMb * $mb],
+        'opcache_statistics' => ['num_cached_keys' => $keys, 'max_cached_keys' => $maxKeys],
+        'interned_strings_usage' => ['buffer_size' => $stringsBufferMb * $mb, 'used_memory' => $stringsUsedMb * $mb, 'free_memory' => ($stringsBufferMb - $stringsUsedMb) * $mb],
+    ];
+}
+
+/**
+ * @return array<string, mixed>
+ */
+function opcacheDirectives(): array
+{
+    return ['opcache.max_accelerated_files' => 100_000];
+}
+
+it('gives no advice while every limit has room', function (): void {
+    expect(OpcacheHeadroom::advice(opcacheStatus(), opcacheDirectives()))->toBe([]);
+});
+
+it('advises more memory when less than a tenth is free, sized from what is used', function (): void {
+    $advice = OpcacheHeadroom::advice(opcacheStatus(usedMb: 236, freeMb: 20), opcacheDirectives());
+
+    expect($advice)->toHaveKeys(['opcache.memory_consumption'])
+        ->and($advice['opcache.memory_consumption'])->toBe('opcache has 7% of its memory left (20 of 256 MB); raise opcache.memory_consumption to 384');
+});
+
+it('counts wasted memory as taken, since only a restart frees it', function (): void {
+    $advice = OpcacheHeadroom::advice(opcacheStatus(usedMb: 150, freeMb: 20, wastedMb: 86), opcacheDirectives());
+
+    expect($advice)->toHaveKey('opcache.memory_consumption')
+        ->and($advice['opcache.memory_consumption'])->toEndWith('raise opcache.memory_consumption to 320');
+});
+
+it('advises more script slots when less than a tenth is free', function (): void {
+    $advice = OpcacheHeadroom::advice(opcacheStatus(keys: 125_000), opcacheDirectives());
+
+    expect($advice)->toBe(['opcache.max_accelerated_files' => 'opcache has 4% of its script slots left (5987 of 130987); raise opcache.max_accelerated_files to 261974']);
+});
+
+it('never advises more script slots than opcache accepts', function (): void {
+    $advice = OpcacheHeadroom::advice(opcacheStatus(keys: 1_000_000, maxKeys: 1_020_379), ['opcache.max_accelerated_files' => 1_000_000]);
+
+    expect($advice['opcache.max_accelerated_files'])->toEndWith('to 1000000');
+});
+
+it('advises a bigger interned strings buffer when less than a tenth is free', function (): void {
+    $advice = OpcacheHeadroom::advice(opcacheStatus(stringsUsedMb: 30, stringsBufferMb: 32), opcacheDirectives());
+
+    expect($advice)->toBe(['opcache.interned_strings_buffer' => 'opcache has 6% of its interned strings buffer left (2 of 32 MB); raise opcache.interned_strings_buffer to 48']);
+});
+
+it('advises at least one step above the current setting', function (): void {
+    $advice = OpcacheHeadroom::advice(opcacheStatus(usedMb: 150, freeMb: 10, stringsUsedMb: 8, stringsBufferMb: 8), opcacheDirectives());
+
+    expect($advice['opcache.memory_consumption'])->toEndWith('to 256')
+        ->and($advice['opcache.interned_strings_buffer'])->toEndWith('to 16');
+});
+
+it('ignores a status without the expected sections', function (): void {
+    expect(OpcacheHeadroom::advice(['opcache_enabled' => true], []))->toBe([]);
+});

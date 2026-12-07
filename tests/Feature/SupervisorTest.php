@@ -180,6 +180,31 @@ it('kills a warm-up that hangs and starts the workers anyway', function (): void
         ->and($pool->stderr())->toContain('warm-up still running after 1s');
 });
 
+it('shares a file changed after the pool started with the workers that load it, as after an in-place deploy', function (): void {
+    if (! extension_loaded('Zend OPcache')) {
+        $this->markTestSkipped('Needs opcache.');
+    }
+
+    $file = sys_get_temp_dir() . '/queue-prefork-deployed-' . bin2hex(random_bytes(6)) . '.php';
+    $pool = startPool(['--workers=1', '--no-warmup'], ['FIXTURE_MODE' => 'deployed', 'FIXTURE_DEPLOYED_FILE' => $file]);
+
+    try {
+        expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->workerRuns()) === 1))->toBeTrue();
+
+        // Written after the pool started, so newer than the start time every fork inherits.
+        file_put_contents($file, '<?php return 1;');
+
+        expect($pool->waitUntil(fn (RunningPool $pool): bool => $pool->events('included') !== [], 8.0))->toBeTrue();
+
+        $included = $pool->events('included')[0];
+
+        expect($included['opcache'])->toBeTrue()
+            ->and($included['shared'])->toBeTrue();
+    } finally {
+        @unlink($file);
+    }
+});
+
 it('refuses --once instead of restarting a worker after every job', function (): void {
     $pool = startPool(['--workers=1', 'redis', '--once']);
 

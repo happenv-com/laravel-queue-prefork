@@ -97,6 +97,10 @@ final class FakeApplication
             $this->record('chatted');
         }
 
+        if ($this->mode === 'deployed') {
+            $this->includeDeployedFile();
+        }
+
         $startedAt = microtime(true);
 
         while (! $this->shouldQuit) {
@@ -104,7 +108,7 @@ final class FakeApplication
                 $listener();
             }
 
-            if ($this->mode === 'exit-after-1s' && microtime(true) - $startedAt > 1) {
+            if (in_array($this->mode, ['exit-after-1s', 'deployed'], true) && microtime(true) - $startedAt > 1) {
                 $this->record('finished');
 
                 return 0;
@@ -116,6 +120,26 @@ final class FakeApplication
         $this->record('stopped');
 
         return 0;
+    }
+
+    /**
+     * Loads the file a test "deployed" after the pool started, as a worker
+     * loads the app's changed code, and records whether opcache shares it.
+     */
+    private function includeDeployedFile(): void
+    {
+        $file = (string) getenv('FIXTURE_DEPLOYED_FILE');
+
+        if (! is_file($file)) {
+            return;
+        }
+
+        include $file;
+
+        $this->record('included', [
+            'opcache' => function_exists('opcache_get_status') && is_array(opcache_get_status(false)),
+            'shared' => function_exists('opcache_is_script_cached') && opcache_is_script_cached($file),
+        ]);
     }
 
     /**

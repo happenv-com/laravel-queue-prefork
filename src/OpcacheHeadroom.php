@@ -1,0 +1,114 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Happenv\QueuePrefork;
+
+/**
+ * Tells when opcache's shared memory is close to full. What no longer fits
+ * there, each worker compiles into its own memory, and nothing else says so.
+ */
+final class OpcacheHeadroom
+{
+    /**
+     * Below this share of a limit left, the pool advises raising it.
+     */
+    public const float WARN_BELOW = 0.1;
+
+    /**
+     * Opcache's own ceiling for opcache.max_accelerated_files.
+     */
+    private const int MAX_ACCELERATED_FILES = 1_000_000;
+
+    private const int MB = 1_048_576;
+
+    /**
+     * @param  array<string, mixed>  $status  opcache_get_status(false)
+     * @param  array<string, mixed>  $directives  opcache_get_configuration()['directives']
+     * @return array<string, string> One piece of advice per limit nearly reached, keyed by its setting.
+     */
+    public static function advice(array $status, array $directives): array
+    {
+        $advice = [];
+
+        $memory = self::section($status, 'memory_usage');
+        $used = self::number($memory, 'used_memory');
+        $free = self::number($memory, 'free_memory');
+        $total = $used + $free + self::number($memory, 'wasted_memory');
+
+        if ($total > 0 && $free / $total < self::WARN_BELOW) {
+            $current = (int) round($total / self::MB);
+            $advice['opcache.memory_consumption'] = sprintf(
+                'opcache has %d%% of its memory left (%d of %d MB); raise opcache.memory_consumption to %d',
+                self::percent($free, $total),
+                (int) round($free / self::MB),
+                $current,
+                self::suggest($used / self::MB, $current, 64),
+            );
+        }
+
+        $statistics = self::section($status, 'opcache_statistics');
+        $keys = self::number($statistics, 'num_cached_keys');
+        $maxKeys = self::number($statistics, 'max_cached_keys');
+
+        if ($maxKeys > 0 && ($maxKeys - $keys) / $maxKeys < self::WARN_BELOW) {
+            $current = (int) self::number($directives, 'opcache.max_accelerated_files');
+            $advice['opcache.max_accelerated_files'] = sprintf(
+                'opcache has %d%% of its script slots left (%d of %d); raise opcache.max_accelerated_files to %d',
+                self::percent($maxKeys - $keys, $maxKeys),
+                (int) ($maxKeys - $keys),
+                (int) $maxKeys,
+                min(self::MAX_ACCELERATED_FILES, max(2 * $current, 2 * (int) $maxKeys)),
+            );
+        }
+
+        $strings = self::section($status, 'interned_strings_usage');
+        $buffer = self::number($strings, 'buffer_size');
+        $stringsFree = self::number($strings, 'free_memory');
+
+        if ($buffer > 0 && $stringsFree / $buffer < self::WARN_BELOW) {
+            $current = (int) round($buffer / self::MB);
+            $advice['opcache.interned_strings_buffer'] = sprintf(
+                'opcache has %d%% of its interned strings buffer left (%d of %d MB); raise opcache.interned_strings_buffer to %d',
+                self::percent($stringsFree, $buffer),
+                (int) round($stringsFree / self::MB),
+                $current,
+                self::suggest(self::number($strings, 'used_memory') / self::MB, $current, 8),
+            );
+        }
+
+        return $advice;
+    }
+
+    /**
+     * Half again what is used, in whole steps, and at least one step above the current setting.
+     */
+    private static function suggest(float $usedMb, int $currentMb, int $step): int
+    {
+        $wanted = (int) (ceil($usedMb * 1.5 / $step) * $step);
+
+        return max($wanted, $currentMb + $step);
+    }
+
+    private static function percent(float $part, float $whole): int
+    {
+        return (int) floor($part / $whole * 100);
+    }
+
+    /**
+     * @param  array<string, mixed>  $status
+     * @return array<string, mixed>
+     */
+    private static function section(array $status, string $key): array
+    {
+        return is_array($status[$key] ?? null) ? $status[$key] : [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     */
+    private static function number(array $values, string $key): float
+    {
+        return is_numeric($values[$key] ?? null) ? (float) $values[$key] : 0.0;
+    }
+}

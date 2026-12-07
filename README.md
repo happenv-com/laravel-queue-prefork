@@ -53,7 +53,7 @@ queue-prefork (parent, ~16 MB, never loads your app)
 └── worker N: php artisan queue:work …
 ```
 
-1. **The parent starts.** It loads only this package's five classes, without Composer's autoloader. It owns opcache's shared memory segment, which every fork inherits, the way PHP-FPM workers share their master's.
+1. **The parent starts.** It loads only this package's own classes, without Composer's autoloader. It owns opcache's shared memory segment, which every fork inherits, the way PHP-FPM workers share their master's.
 2. **One warm-up child runs.** It runs `php artisan list --quiet`, which boots your app and loads every command, then exits. Opcache now holds the compiled app.
 3. **N workers start.** Each worker is a fork of the parent that boots your app from scratch, as `artisan` does, and runs `queue:work` with your arguments. It compiles almost nothing, because the code is already in the shared segment. That is why its private heap is small.
 4. **The parent supervises.** It replaces workers that exit and forwards signals. On TERM, INT or QUIT it waits for every worker to finish its job, then exits 0.
@@ -156,6 +156,12 @@ The pool's log tells you whether opcache is big enough:
 ```
 [queue-prefork 2026-11-14 13:55:56] warm-up took 1.76s; opcache holds 6390 scripts in 158 of 256 MB
 [queue-prefork 2026-11-14 13:55:56] started 4 workers: 4997, 4998, 4999, 5000
+```
+
+When less than a tenth of opcache's memory, script slots or interned strings buffer is left, the pool logs which setting to raise and to what. It checks after the warm-up and, at most once a minute, whenever it replaces a worker, since a deploy's new files take more of the segment:
+
+```
+[queue-prefork 2026-11-14 13:55:56] opcache has 7% of its memory left (20 of 256 MB); raise opcache.memory_consumption to 384; until then, workers compile what does not fit into their own memory
 ```
 
 ### Sizing memory
@@ -276,10 +282,10 @@ Read this before you switch a production pool. Most of these points also apply t
 
 ### Opcache
 
-- **One segment must hold the code of every worker.** When it fills up, workers compile into private memory and the saving disappears. The warm-up log line shows how full it is, and says `FULL` when it is.
+- **One segment must hold the code of every worker.** When it fills up, workers compile into private memory and the saving disappears. The warm-up log line shows how full it is, says `FULL` when it is, and the pool warns before that, with the setting to raise.
 - **The pool sets `opcache.validate_timestamps=1` and `opcache.revalidate_freq=0` for its workers.** A worker replaced after `queue:restart` therefore compiles the files a deploy changed. The cost is one `stat()` per file a worker includes.
 - **Old versions of changed files stay in the segment as wasted memory until opcache restarts.** After many in-place deploys, restart the pool itself, not only its workers. With immutable images, every deploy starts a new pool anyway.
-- **Opcache skips files modified less than 2 seconds before they are loaded** (`opcache.file_update_protection`). Finish `config:cache`, `view:cache` and similar steps before you restart workers.
+- **The pool sets `opcache.file_update_protection=0`.** Opcache keeps a file out of the shared segment while it is newer than the process's start time minus this setting (2 seconds by default), and a worker inherits the pool's start time. After an in-place deploy (`git pull`, `composer install` in the same directory) every changed file would be newer, so each worker would compile its own copy until the pool restarts. Without the protection, a worker that loads a file while it is being written can cache the partial file. Finish the deploy, `config:cache`, `view:cache` and similar steps included, before you run `queue:restart`.
 - **`opcache.enable_cli` is turned on for the pool.** If the CLI has it off, the script re-executes itself, in the same process, with `-d opcache.enable_cli=1`. Your other CLI commands are not affected.
 - **`opcache.file_cache` is optional** and no longer needed for fast worker starts.
 

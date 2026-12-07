@@ -27,6 +27,12 @@ final class Supervisor
     public const float CRASH_WINDOW_SECONDS = 60.0;
 
     /**
+     * The pool checks opcache's headroom after the warm-up, then at most this
+     * often, when it replaces a worker.
+     */
+    public const float OPCACHE_CHECK_INTERVAL_SECONDS = 60.0;
+
+    /**
      * Signals passed on to every worker that also stop the pool.
      */
     private const array STOP_SIGNALS = [SIGTERM, SIGINT, SIGQUIT];
@@ -60,6 +66,11 @@ final class Supervisor
     /** @var list<float> When workers died before their first loop. */
     private array $bootFailures = [];
 
+    /** @var array<string, true> Opcache settings the pool has already advised raising. */
+    private array $opcacheAdvised = [];
+
+    private float $opcacheCheckedAt = 0.0;
+
     /** @var resource|null The pool's end of the ready channel. */
     private $readyReader;
 
@@ -78,6 +89,12 @@ final class Supervisor
         // reuse what the pool cached before the deploy.
         ini_set('opcache.validate_timestamps', '1');
         ini_set('opcache.revalidate_freq', '0');
+        // Opcache keeps a file out of shared memory while it is newer than the
+        // process's start time minus this many seconds, and a fork inherits the
+        // pool's start time. After an in-place deploy every changed file would
+        // be newer, so each worker would compile it into its own memory until
+        // the pool restarts.
+        ini_set('opcache.file_update_protection', '0');
 
         $warmup = $this->warmUp();
 
@@ -136,6 +153,8 @@ final class Supervisor
         } elseif (! $this->stopping) {
             $this->log(sprintf('warm-up "%s" failed (%s); workers start on a partly empty opcache', implode(' ', $this->options->warmup), $this->describeStatus($status)));
         }
+
+        $this->adviseOnOpcache();
 
         return null;
     }
@@ -244,6 +263,11 @@ final class Supervisor
             $this->stop(SIGTERM);
 
             return null;
+        }
+
+        // A replacement often follows a deploy, whose new files take more of the segment.
+        if (microtime(true) - $this->opcacheCheckedAt >= self::OPCACHE_CHECK_INTERVAL_SECONDS) {
+            $this->adviseOnOpcache();
         }
 
         return $this->spawnWorker();
@@ -412,6 +436,30 @@ final class Supervisor
             $total / 1048576,
             $status['cache_full'] ? ' and is FULL: raise opcache.memory_consumption' : '',
         );
+    }
+
+    /**
+     * Logs each opcache limit that is nearly reached, once until it recovers.
+     */
+    private function adviseOnOpcache(): void
+    {
+        $this->opcacheCheckedAt = microtime(true);
+        $status = function_exists('opcache_get_status') ? opcache_get_status(false) : false;
+        $configuration = function_exists('opcache_get_configuration') ? opcache_get_configuration() : false;
+
+        if (! is_array($status) || ! is_array($configuration)) {
+            return;
+        }
+
+        $advice = OpcacheHeadroom::advice($status, $configuration['directives']);
+
+        foreach ($advice as $setting => $message) {
+            if (! isset($this->opcacheAdvised[$setting])) {
+                $this->log($message . '; until then, workers compile what does not fit into their own memory');
+            }
+        }
+
+        $this->opcacheAdvised = array_fill_keys(array_keys($advice), true);
     }
 
     private function setTitle(string $title): void

@@ -81,6 +81,25 @@ final class OpcacheHeadroom
     }
 
     /**
+     * Opcache takes its interned strings buffer out of opcache.memory_consumption.
+     * When the buffer is not smaller, PHP stops at startup with "Insufficient
+     * shared memory for interned strings buffer!" (Linux).
+     */
+    public static function startupProblem(int $memoryConsumptionMb, int $internedStringsBufferMb): ?string
+    {
+        if ($memoryConsumptionMb > $internedStringsBufferMb) {
+            return null;
+        }
+
+        return sprintf(
+            'opcache.memory_consumption (%d MB) must be larger than opcache.interned_strings_buffer (%d MB), which is taken out of it; with these settings PHP stops at startup. Raise opcache.memory_consumption to at least %d',
+            $memoryConsumptionMb,
+            $internedStringsBufferMb,
+            self::suggest(0, $internedStringsBufferMb, 64),
+        );
+    }
+
+    /**
      * Half again what is used, in whole steps, and at least one step above the current setting.
      */
     private static function suggest(float $usedMb, int $currentMb, int $step): int

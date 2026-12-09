@@ -205,6 +205,29 @@ it('shares a file changed after the pool started with the workers that load it, 
     }
 });
 
+it('says when opcache is off, also without a warm-up', function (): void {
+    $pool = startPool(['--workers=1', '--no-warmup'], phpOptions: ['-d', 'opcache.enable=0', '-d', 'opcache.enable_cli=1']);
+
+    expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->workerRuns()) === 1))->toBeTrue()
+        ->and($pool->stderr())->toContain('opcache is off for this PHP, so the workers share no compiled code');
+});
+
+it('does not turn opcache on when its interned strings buffer would not fit, and starts the workers anyway', function (): void {
+    if (! extension_loaded('Zend OPcache')) {
+        $this->markTestSkipped('Needs opcache.');
+    }
+
+    $pool = startPool(['--workers=1', '--no-warmup'], phpOptions: [
+        '-d', 'opcache.enable_cli=0',
+        '-d', 'opcache.memory_consumption=32',
+        '-d', 'opcache.interned_strings_buffer=32',
+    ]);
+
+    expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->workerRuns()) === 1))->toBeTrue()
+        ->and($pool->stderr())->toContain('not turning opcache on: opcache.memory_consumption (32 MB) must be larger than opcache.interned_strings_buffer (32 MB)')
+        ->and($pool->stderr())->toContain('opcache is off for this PHP');
+});
+
 it('refuses --once instead of restarting a worker after every job', function (): void {
     $pool = startPool(['--workers=1', 'redis', '--once']);
 

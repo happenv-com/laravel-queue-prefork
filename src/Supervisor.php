@@ -96,6 +96,10 @@ final class Supervisor
         // the pool restarts.
         ini_set('opcache.file_update_protection', '0');
 
+        if (! $this->opcacheIsOn()) {
+            $this->log('opcache is off for this PHP, so the workers share no compiled code and each compiles the app into its own memory');
+        }
+
         $warmup = $this->warmUp();
 
         if ($warmup instanceof ArtisanCommand) {
@@ -423,7 +427,8 @@ final class Supervisor
         $status = function_exists('opcache_get_status') ? opcache_get_status(false) : false;
 
         if (! is_array($status)) {
-            return '; opcache is off, so the workers share no compiled code';
+            // The pool said so when it started.
+            return '';
         }
 
         $memory = $status['memory_usage'];
@@ -436,6 +441,11 @@ final class Supervisor
             $total / 1048576,
             $status['cache_full'] ? ' and is FULL: raise opcache.memory_consumption' : '',
         );
+    }
+
+    private function opcacheIsOn(): bool
+    {
+        return function_exists('opcache_get_status') && is_array(opcache_get_status(false));
     }
 
     /**

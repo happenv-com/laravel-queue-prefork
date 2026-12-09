@@ -147,7 +147,7 @@ Restart=always
 ; php.ini (or php-cli.ini) for the CLI
 opcache.enable_cli=1                 ; the pool turns it on by itself if it is off
 opcache.memory_consumption=256       ; more than your compiled app: the warm-up log prints its size
-opcache.interned_strings_buffer=32   ; package-heavy apps overflow the default 8 MB
+opcache.interned_strings_buffer=32   ; package-heavy apps overflow the default 8 MB; taken out of memory_consumption
 opcache.max_accelerated_files=100000
 ```
 
@@ -287,6 +287,8 @@ Read this before you switch a production pool. Most of these points also apply t
 - **Old versions of changed files stay in the segment as wasted memory until opcache restarts.** After many in-place deploys, restart the pool itself, not only its workers. With immutable images, every deploy starts a new pool anyway.
 - **The pool sets `opcache.file_update_protection=0`.** Opcache keeps a file out of the shared segment while it is newer than the process's start time minus this setting (2 seconds by default), and a worker inherits the pool's start time. After an in-place deploy (`git pull`, `composer install` in the same directory) every changed file would be newer, so each worker would compile its own copy until the pool restarts. Without the protection, a worker that loads a file while it is being written can cache the partial file. Finish the deploy, `config:cache`, `view:cache` and similar steps included, before you run `queue:restart`.
 - **`opcache.enable_cli` is turned on for the pool.** If the CLI has it off, the script re-executes itself, in the same process, with `-d opcache.enable_cli=1`. Your other CLI commands are not affected.
+  - It doesn't when `opcache.memory_consumption` is not larger than `opcache.interned_strings_buffer`. Opcache takes the buffer out of that memory, and with such settings PHP stops at startup on Linux. The pool logs which setting to raise and runs without a shared opcache.
+- **Without opcache the pool still runs, but saves nothing.** It logs `opcache is off for this PHP` when it starts, with or without a warm-up.
 - **`opcache.file_cache` is optional** and no longer needed for fast worker starts.
 
 ### Process-wide state

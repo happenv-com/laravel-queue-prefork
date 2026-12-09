@@ -22,8 +22,9 @@ final class RunningPool
     /**
      * @param  list<string>  $arguments
      * @param  array<string, string>  $env
+     * @param  list<string>  $phpOptions  Options for the PHP binary itself, such as `-d` settings.
      */
-    public static function start(array $arguments, array $env = []): self
+    public static function start(array $arguments, array $env = [], array $phpOptions = []): self
     {
         $directory = sys_get_temp_dir() . '/queue-prefork-test-' . bin2hex(random_bytes(6));
         mkdir($directory);
@@ -32,7 +33,7 @@ final class RunningPool
         $stdout = $directory . '/stdout.log';
         touch($log);
 
-        $command = [PHP_BINARY, dirname(__DIR__, 2) . '/bin/queue-prefork', '--base-path=' . dirname(__DIR__) . '/Fixtures/app', ...$arguments];
+        $command = [PHP_BINARY, ...$phpOptions, dirname(__DIR__, 2) . '/bin/queue-prefork', '--base-path=' . dirname(__DIR__) . '/Fixtures/app', ...$arguments];
         $process = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['file', $stdout, 'w'], 2 => ['file', $stderr, 'w']], $pipes, null, [...getenv(), 'FIXTURE_LOG' => $log, ...$env]);
 
         if (! is_resource($process)) {

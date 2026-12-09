@@ -99,6 +99,15 @@ final class Launcher
             return;
         }
 
+        $problem = OpcacheHeadroom::startupProblem((int) ini_get('opcache.memory_consumption'), (int) ini_get('opcache.interned_strings_buffer'));
+
+        if ($problem !== null) {
+            // Turning opcache on would only stop PHP before the pool could say why.
+            fwrite(STDERR, 'queue-prefork: not turning opcache on: ' . $problem . PHP_EOL);
+
+            return;
+        }
+
         putenv(self::REEXEC_ENV . '=1');
 
         pcntl_exec(PHP_BINARY, ['-d', 'opcache.enable_cli=1', ...$argv]);

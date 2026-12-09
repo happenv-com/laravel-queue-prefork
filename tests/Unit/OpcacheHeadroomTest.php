@@ -74,3 +74,19 @@ it('advises at least one step above the current setting', function (): void {
 it('ignores a status without the expected sections', function (): void {
     expect(OpcacheHeadroom::advice(['opcache_enabled' => true], []))->toBe([]);
 });
+
+it('accepts an opcache larger than its interned strings buffer', function (int $memory, int $interned): void {
+    expect(OpcacheHeadroom::startupProblem($memory, $interned))->toBeNull();
+})->with([
+    'defaults' => [128, 8],
+    '1 MB above the buffer' => [33, 32],
+    'no buffer' => [8, 0],
+]);
+
+it('refuses an opcache no larger than its interned strings buffer, which stops PHP at startup', function (int $memory, int $interned, int $suggested): void {
+    expect(OpcacheHeadroom::startupProblem($memory, $interned))
+        ->toBe(sprintf('opcache.memory_consumption (%d MB) must be larger than opcache.interned_strings_buffer (%d MB), which is taken out of it; with these settings PHP stops at startup. Raise opcache.memory_consumption to at least %d', $memory, $interned, $suggested));
+})->with([
+    'equal' => [32, 32, 96],
+    'smaller' => [64, 128, 192],
+]);

@@ -13,7 +13,7 @@ All notable changes to `laravel-queue-prefork` are documented in this file. Each
 
 **Full Changelog**: https://github.com/happenv-com/laravel-queue-prefork/compare/v1.0.3...v1.0.4
 
-## v1.0.3 - 2026-12-09
+## v1.0.3 - 2026-12-07
 
 <!-- Release notes generated using configuration in .github/release.yml at ac2b60395caac9f536efcb6842f6533b5411ea2f -->
 ### What's Changed

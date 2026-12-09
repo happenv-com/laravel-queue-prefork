@@ -2,6 +2,17 @@
 
 All notable changes to `laravel-queue-prefork` are documented in this file. Each section is written automatically from the GitHub release notes when a release is published — do not edit it by hand.
 
+## v1.0.4 - 2026-12-09
+
+<!-- Release notes generated using configuration in .github/release.yml at 7c9fecef1fcf885f9f48845be3acbe454090d422 -->
+### What's Changed
+
+#### Fixes
+
+* fix: say why opcache is off instead of stopping PHP at startup by @webard in https://github.com/happenv-com/laravel-queue-prefork/pull/10
+
+**Full Changelog**: https://github.com/happenv-com/laravel-queue-prefork/compare/v1.0.3...v1.0.4
+
 ## v1.0.3 - 2026-12-09
 
 <!-- Release notes generated using configuration in .github/release.yml at ac2b60395caac9f536efcb6842f6533b5411ea2f -->

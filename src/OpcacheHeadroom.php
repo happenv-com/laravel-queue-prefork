@@ -23,6 +23,13 @@ final class OpcacheHeadroom
     private const int MB = 1_048_576;
 
     /**
+     * What a pool loses while opcache is short of memory or script slots.
+     * Opcache's size is fixed when the pool starts, so `queue:restart` does
+     * not apply a raised setting; only a restart of the pool does.
+     */
+    private const string COMPILED_PRIVATELY = 'until then, workers compile what does not fit into their own memory';
+
+    /**
      * @param  array<string, mixed>  $status  opcache_get_status(false)
      * @param  array<string, mixed>  $directives  opcache_get_configuration()['directives']
      * @return array<string, string> One piece of advice per limit nearly reached, keyed by its setting.
@@ -38,12 +45,17 @@ final class OpcacheHeadroom
 
         if ($total > 0 && $free / $total < self::WARN_BELOW) {
             $current = (int) round($total / self::MB);
+            $wasted = self::number($memory, 'wasted_memory');
             $advice['opcache.memory_consumption'] = sprintf(
-                'opcache has %d%% of its memory left (%d of %d MB); raise opcache.memory_consumption to %d',
+                'opcache has %d%% of its memory left (%d of %d MB)%s; raise opcache.memory_consumption to %d and restart the pool; %s',
                 self::percent($free, $total),
                 (int) round($free / self::MB),
                 $current,
+                $wasted / $total >= self::WARN_BELOW
+                    ? sprintf(', %d MB of it wasted on old versions of changed files, which only a restart of the pool frees', (int) round($wasted / self::MB))
+                    : '',
                 self::suggest($used / self::MB, $current, 64),
+                self::COMPILED_PRIVATELY,
             );
         }
 
@@ -54,11 +66,12 @@ final class OpcacheHeadroom
         if ($maxKeys > 0 && ($maxKeys - $keys) / $maxKeys < self::WARN_BELOW) {
             $current = (int) self::number($directives, 'opcache.max_accelerated_files');
             $advice['opcache.max_accelerated_files'] = sprintf(
-                'opcache has %d%% of its script slots left (%d of %d); raise opcache.max_accelerated_files to %d',
+                'opcache has %d%% of its script slots left (%d of %d); raise opcache.max_accelerated_files to %d and restart the pool; %s',
                 self::percent($maxKeys - $keys, $maxKeys),
                 (int) ($maxKeys - $keys),
                 (int) $maxKeys,
                 min(self::MAX_ACCELERATED_FILES, max(2 * $current, 2 * (int) $maxKeys)),
+                self::COMPILED_PRIVATELY,
             );
         }
 
@@ -69,12 +82,17 @@ final class OpcacheHeadroom
         if ($buffer > 0 && $stringsFree / $buffer < self::WARN_BELOW) {
             $current = (int) round($buffer / self::MB);
             $advice['opcache.interned_strings_buffer'] = sprintf(
-                'opcache has %d%% of its interned strings buffer left (%d of %d MB); raise opcache.interned_strings_buffer to %d',
+                'opcache has %d%% of its interned strings buffer left (%d of %d MB); raise opcache.interned_strings_buffer to %d and restart the pool; until then, strings that do not fit are stored with each script, which takes more of opcache\'s memory',
                 self::percent($stringsFree, $buffer),
                 (int) round($stringsFree / self::MB),
                 $current,
                 self::suggest(self::number($strings, 'used_memory') / self::MB, $current, 8),
             );
+        }
+
+        // Full for a reason the checks above do not see, such as wasted memory past opcache.max_wasted_percentage.
+        if ($advice === [] && ($status['cache_full'] ?? false) === true) {
+            $advice['opcache.cache_full'] = 'opcache is full; raise opcache.memory_consumption or opcache.max_accelerated_files and restart the pool; ' . self::COMPILED_PRIVATELY;
         }
 
         return $advice;

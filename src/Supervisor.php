@@ -71,13 +71,22 @@ final class Supervisor
 
     private float $opcacheCheckedAt = 0.0;
 
+    /** @var list<string> Warnings no worker has reported to the application yet. */
+    private array $pendingWarnings = [];
+
+    /** @var array<int, list<string>> Warnings handed to a worker that has not reached its first loop. */
+    private array $warningCarriers = [];
+
     /** @var resource|null The pool's end of the ready channel. */
     private $readyReader;
 
     /** @var resource|null The workers' end, handed to every fork. */
     private $readyWriter;
 
-    public function __construct(private readonly PoolOptions $options) {}
+    /**
+     * @param  string|null  $opcacheOffReason  Why the launcher left opcache off, when it did.
+     */
+    public function __construct(private readonly PoolOptions $options, private readonly ?string $opcacheOffReason = null) {}
 
     public function run(): int | ArtisanCommand
     {
@@ -97,7 +106,8 @@ final class Supervisor
         ini_set('opcache.file_update_protection', '0');
 
         if (! $this->opcacheIsOn()) {
-            $this->log('opcache is off for this PHP, so the workers share no compiled code and each compiles the app into its own memory');
+            $this->warn('opcache is off for this PHP, so the workers share no compiled code and each compiles the app into its own memory'
+                . ($this->opcacheOffReason !== null ? '; the pool did not turn it on: ' . $this->opcacheOffReason : ''));
         }
 
         $warmup = $this->warmUp();
@@ -166,6 +176,7 @@ final class Supervisor
     private function spawnWorker(): ?ArtisanCommand
     {
         $pool = (int) getmypid();
+        $warnings = $this->pendingWarnings;
         $pid = $this->fork();
 
         if ($pid === 0) {
@@ -174,10 +185,17 @@ final class Supervisor
                 ['queue:work', ...$this->options->workerArguments],
                 $pool,
                 $this->readyWriter,
+                $warnings,
             ));
         }
 
         $this->workers[$pid] = true;
+
+        if ($warnings !== []) {
+            // This worker reports them; should it die before its first loop, the next one does.
+            $this->warningCarriers[$pid] = $warnings;
+            $this->pendingWarnings = [];
+        }
 
         return null;
     }
@@ -253,7 +271,12 @@ final class Supervisor
 
         $this->readReadyReports();
         $wasReady = isset($this->ready[$pid]);
-        unset($this->workers[$pid], $this->ready[$pid]);
+        $carried = $this->warningCarriers[$pid] ?? [];
+        unset($this->workers[$pid], $this->ready[$pid], $this->warningCarriers[$pid]);
+
+        if (! $wasReady) {
+            $this->pendingWarnings = [...$carried, ...$this->pendingWarnings];
+        }
 
         if ($this->stopping) {
             return null;
@@ -321,6 +344,8 @@ final class Supervisor
             }
 
             $this->ready[$pid] = true;
+            // It reported them at this loop.
+            unset($this->warningCarriers[$pid]);
 
             if ($this->paused && ! $this->stopping) {
                 posix_kill($pid, SIGUSR2);
@@ -465,7 +490,7 @@ final class Supervisor
 
         foreach ($advice as $setting => $message) {
             if (! isset($this->opcacheAdvised[$setting])) {
-                $this->log($message . '; until then, workers compile what does not fit into their own memory');
+                $this->warn($message);
             }
         }
 
@@ -476,6 +501,16 @@ final class Supervisor
     {
         // Not every platform lets a process rename itself; the title is cosmetic.
         @cli_set_process_title($title);
+    }
+
+    /**
+     * Logs a warning, and has the next worker report it to the application,
+     * whose log is more likely to be read than the pool's stderr.
+     */
+    private function warn(string $message): void
+    {
+        $this->log($message);
+        $this->pendingWarnings[] = $message;
     }
 
     private function log(string $message): void

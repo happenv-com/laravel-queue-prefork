@@ -2,6 +2,21 @@
 
 All notable changes to `laravel-queue-prefork` are documented in this file. Each section is written automatically from the GitHub release notes when a release is published — do not edit it by hand.
 
+## v1.1.0 - 2026-12-14
+
+<!-- Release notes generated using configuration in .github/release.yml at 42f14adc5966c6241ea7f374eff8c6fc244669bd -->
+### What's Changed
+
+#### Features
+
+* feat: report the pool's warnings to the app, and sharpen opcache advice by @webard in https://github.com/happenv-com/laravel-queue-prefork/pull/12
+
+#### Other
+
+* docs: update CHANGELOG for v1.0.3 and v1.0.4 by @webard in https://github.com/happenv-com/laravel-queue-prefork/pull/11
+
+**Full Changelog**: https://github.com/happenv-com/laravel-queue-prefork/compare/v1.0.4...v1.1.0
+
 ## v1.0.4 - 2026-12-09
 
 <!-- Release notes generated using configuration in .github/release.yml at 7c9fecef1fcf885f9f48845be3acbe454090d422 -->

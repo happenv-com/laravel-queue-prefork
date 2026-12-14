@@ -35,12 +35,51 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The branch the release was cut from (1.x, 2.x, ...), not a
-          # hard-coded one: a package keeps one branch per major version.
           ref: ${{ github.event.release.target_commitish }}
+          # Every branch, to find the one a release cut from a commit belongs to.
+          fetch-depth: 0
           # This job pushes the CHANGELOG commit back, so the GITHUB_TOKEN must
           # stay configured in git for git-auto-commit-action.
           persist-credentials: true # zizmor: ignore[artipacked]
+
+      # The CHANGELOG commit goes to the branch the release was cut from (1.x,
+      # 2.x, ...), not a hard-coded one: a package keeps one branch per major
+      # version. A release made from a commit (gh release create --target <sha>)
+      # names no branch: take its major version's branch (v1.1.0 -> 1.x), else
+      # the default branch, provided it contains the commit. Either way the
+      # commit goes on top of the branch's tip, which may have moved on since.
+      - name: Find the release branch
+        id: branch
+        env:
+          TARGET: ${{ github.event.release.target_commitish }}
+          TAG: ${{ github.event.release.tag_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          branch=""
+
+          if git show-ref --verify --quiet "refs/remotes/origin/$TARGET"; then
+            branch="$TARGET"
+          else
+            major="${TAG#v}"
+            major="${major%%.*}"
+
+            for candidate in "$major.x" "$DEFAULT_BRANCH"; do
+              if git show-ref --verify --quiet "refs/remotes/origin/$candidate" \
+                && git merge-base --is-ancestor "$TARGET" "origin/$candidate"; then
+                branch="$candidate"
+                break
+              fi
+            done
+          fi
+
+          if [[ -z "$branch" ]]; then
+            echo "::error::Neither $major.x nor $DEFAULT_BRANCH contains $TARGET, which release $TAG was cut from; add its CHANGELOG section by hand."
+            exit 1
+          fi
+
+          git switch --force-create "$branch" "origin/$branch"
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+          echo "Release branch: $branch"
 
       # The action's Docker image is built from an unpinned `php:cli-alpine`, which
       # moved to PHP 8.6 without mbstring (stefanzweifel/changelog-updater-action#52)
@@ -75,6 +114,6 @@ jobs:
         # zizmor: ignore[superfluous-actions] deliberate: the dedicated action commits and pushes CHANGELOG.md with the persisted token
         uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v7.2.1
         with:
-          branch: ${{ github.event.release.target_commitish }}
+          branch: ${{ steps.branch.outputs.name }}
           commit_message: 'docs: update CHANGELOG for ${{ github.event.release.tag_name }}'
           file_pattern: CHANGELOG.md

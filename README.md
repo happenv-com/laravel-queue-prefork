@@ -158,11 +158,29 @@ The pool's log tells you whether opcache is big enough:
 [queue-prefork 2026-11-14 13:55:56] started 4 workers: 4997, 4998, 4999, 5000
 ```
 
-When less than a tenth of opcache's memory, script slots or interned strings buffer is left, the pool logs which setting to raise and to what. It checks after the warm-up and, at most once a minute, whenever it replaces a worker, since a deploy's new files take more of the segment:
+When less than a tenth of opcache's memory, script slots or interned strings buffer is left, or opcache is full, the pool logs which setting to raise and to what. It checks after the warm-up and, at most once a minute, whenever it replaces a worker, since a deploy's new files take more of the segment:
 
 ```
-[queue-prefork 2026-11-14 13:55:56] opcache has 7% of its memory left (20 of 256 MB); raise opcache.memory_consumption to 384; until then, workers compile what does not fit into their own memory
+[queue-prefork 2026-11-14 13:55:56] opcache has 7% of its memory left (20 of 256 MB); raise opcache.memory_consumption to 384 and restart the pool; until then, workers compile what does not fit into their own memory
 ```
+
+Opcache's size is fixed when the pool starts, so a raised setting needs a restart of the pool; `queue:restart` only replaces the workers. When much of the memory is wasted on old versions of files an in-place deploy changed, the line says so: a restart of the pool frees it without raising anything.
+
+### Warnings in your application's log
+
+The pool writes to its stderr, which usually ends up in a process manager's log that nobody reads. So a worker also reports each of the pool's warnings to your application once it has booted: opcache being off for the pool (with the reason when the pool knows it), and opcache running short. Each warning is reported once, by one worker, as the pool logs it once:
+- as a `warning` in your application's log, `queue-prefork: <warning>`, with the pool's and the worker's pid in its context;
+- as a `queue-prefork.PoolWarning` event, for your error tracker or an alert:
+
+```php
+use Illuminate\Support\Facades\Event;
+
+Event::listen('queue-prefork.PoolWarning', function (array $warning): void {
+    // ['warning' => 'opcache has 7% of its memory left …', 'pool' => 4996, 'worker' => 4997]
+});
+```
+
+A worker reports at its first loop, so not during maintenance mode, where `queue:work` does not loop. Should it die before then, its replacement reports instead.
 
 ### Sizing memory
 
@@ -282,13 +300,15 @@ Read this before you switch a production pool. Most of these points also apply t
 
 ### Opcache
 
-- **One segment must hold the code of every worker.** When it fills up, workers compile into private memory and the saving disappears. The warm-up log line shows how full it is, says `FULL` when it is, and the pool warns before that, with the setting to raise.
+- **One segment must hold the code of every worker.** When it fills up, workers compile into private memory and the saving disappears. The warm-up log line shows how full it is, says `FULL` when it is, and the pool warns before that, with the setting to raise, also [in your application's log](#warnings-in-your-applications-log).
+- **A full interned strings buffer costs shared memory, not private memory.** Strings that do not fit are stored with each script in the shared segment, which then fills sooner.
 - **The pool sets `opcache.validate_timestamps=1` and `opcache.revalidate_freq=0` for its workers.** A worker replaced after `queue:restart` therefore compiles the files a deploy changed. The cost is one `stat()` per file a worker includes.
 - **Old versions of changed files stay in the segment as wasted memory until opcache restarts.** After many in-place deploys, restart the pool itself, not only its workers. With immutable images, every deploy starts a new pool anyway.
 - **The pool sets `opcache.file_update_protection=0`.** Opcache keeps a file out of the shared segment while it is newer than the process's start time minus this setting (2 seconds by default), and a worker inherits the pool's start time. After an in-place deploy (`git pull`, `composer install` in the same directory) every changed file would be newer, so each worker would compile its own copy until the pool restarts. Without the protection, a worker that loads a file while it is being written can cache the partial file. Finish the deploy, `config:cache`, `view:cache` and similar steps included, before you run `queue:restart`.
 - **`opcache.enable_cli` is turned on for the pool.** If the CLI has it off, the script re-executes itself, in the same process, with `-d opcache.enable_cli=1`. Your other CLI commands are not affected.
   - It doesn't when `opcache.memory_consumption` is not larger than `opcache.interned_strings_buffer`. Opcache takes the buffer out of that memory, and with such settings PHP stops at startup on Linux. The pool logs which setting to raise and runs without a shared opcache.
-- **Without opcache the pool still runs, but saves nothing.** It logs `opcache is off for this PHP` when it starts, with or without a warm-up.
+  - It can't when `pcntl_exec()` is disabled. The pool then says so and runs without a shared opcache: set `opcache.enable_cli=1` for the CLI yourself.
+- **Without opcache the pool still runs, but saves nothing.** It logs `opcache is off for this PHP` when it starts, with or without a warm-up, and why when it knows, and a worker reports it to your application.
 - **`opcache.file_cache` is optional** and no longer needed for fast worker starts.
 
 ### Process-wide state

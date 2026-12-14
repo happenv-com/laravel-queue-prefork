@@ -224,8 +224,54 @@ it('does not turn opcache on when its interned strings buffer would not fit, and
     ]);
 
     expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->workerRuns()) === 1))->toBeTrue()
-        ->and($pool->stderr())->toContain('not turning opcache on: opcache.memory_consumption (32 MB) must be larger than opcache.interned_strings_buffer (32 MB)')
-        ->and($pool->stderr())->toContain('opcache is off for this PHP');
+        ->and($pool->stderr())->toContain('opcache is off for this PHP, so the workers share no compiled code and each compiles the app into its own memory; the pool did not turn it on: opcache.memory_consumption (32 MB) must be larger than opcache.interned_strings_buffer (32 MB)');
+});
+
+it('has one worker report the pool\'s warnings to the application, in its log and as an event', function (): void {
+    $pool = startPool(['--workers=2', '--no-warmup'], phpOptions: ['-d', 'opcache.enable=0', '-d', 'opcache.enable_cli=1']);
+
+    expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->events('dispatched')) === 1 && count($pool->workerRuns()) === 2))->toBeTrue();
+
+    usleep(300_000);
+    $logged = $pool->events('logged');
+    $dispatched = $pool->events('dispatched');
+    $warning = 'opcache is off for this PHP, so the workers share no compiled code and each compiles the app into its own memory';
+
+    expect($logged)->toHaveCount(1)
+        ->and($dispatched)->toHaveCount(1)
+        ->and($logged[0]['level'])->toBe('warning')
+        ->and($logged[0]['message'])->toBe('queue-prefork: ' . $warning)
+        ->and($logged[0]['context'])->toBe(['warning' => $warning, 'pool' => $pool->pid, 'worker' => $logged[0]['pid']])
+        ->and($dispatched[0]['name'])->toBe('queue-prefork.PoolWarning')
+        ->and($dispatched[0]['payload'])->toBe([$logged[0]['context']])
+        ->and($dispatched[0]['pid'])->toBe($logged[0]['pid']);
+});
+
+it('hands the warnings of a worker that died before its first loop to its replacement', function (): void {
+    $pool = startPool(['--workers=1', '--no-warmup'], ['FIXTURE_MODE' => 'crash-first'], ['-d', 'opcache.enable=0', '-d', 'opcache.enable_cli=1']);
+
+    expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->events('logged')) === 1))->toBeTrue();
+
+    $runs = $pool->workerRuns();
+
+    expect($runs)->toHaveCount(2)
+        ->and($pool->events('logged')[0]['pid'])->toBe($runs[1]['pid'])
+        ->and($pool->events('logged')[0]['message'])->toStartWith('queue-prefork: opcache is off for this PHP');
+});
+
+it('reports nothing to the application while the pool has nothing to warn about', function (): void {
+    if (! extension_loaded('Zend OPcache')) {
+        $this->markTestSkipped('Needs opcache.');
+    }
+
+    $pool = startPool(['--workers=2'], phpOptions: ['-d', 'opcache.enable_cli=1', '-d', 'opcache.memory_consumption=128', '-d', 'opcache.interned_strings_buffer=8', '-d', 'opcache.max_accelerated_files=10000']);
+
+    expect($pool->waitUntil(fn (RunningPool $pool): bool => count($pool->workerRuns()) === 2))->toBeTrue();
+
+    usleep(300_000);
+
+    expect($pool->events('logged'))->toBe([])
+        ->and($pool->events('dispatched'))->toBe([]);
 });
 
 it('refuses --once instead of restarting a worker after every job', function (): void {

@@ -45,9 +45,9 @@ final class Launcher
             return 1;
         }
 
-        self::enableOpcacheForCli($argv);
+        $opcacheOffReason = self::enableOpcacheForCli($argv);
 
-        return (new Supervisor($options))->run();
+        return (new Supervisor($options, $opcacheOffReason))->run();
     }
 
     private static function platformProblem(): ?string
@@ -88,29 +88,34 @@ final class Launcher
      * the same process, with `opcache.enable_cli=1`.
      *
      * @param  list<string>  $argv
+     * @return string|null Why opcache stays off for the CLI, when the pool knows.
      */
-    private static function enableOpcacheForCli(array $argv): void
+    private static function enableOpcacheForCli(array $argv): ?string
     {
-        if (filter_var(ini_get('opcache.enable_cli'), FILTER_VALIDATE_BOOL) || getenv(self::REEXEC_ENV) === '1') {
-            return;
+        if (! extension_loaded('Zend OPcache')) {
+            return 'the Zend OPcache extension is not loaded for the PHP CLI';
         }
 
-        if (! function_exists('pcntl_exec') || ! extension_loaded('Zend OPcache')) {
-            return;
+        if (filter_var(ini_get('opcache.enable_cli'), FILTER_VALIDATE_BOOL) || getenv(self::REEXEC_ENV) === '1') {
+            return null;
+        }
+
+        if (! function_exists('pcntl_exec')) {
+            return 'opcache.enable_cli is off and pcntl_exec() is disabled, so the pool cannot turn it on; set opcache.enable_cli=1 for the PHP CLI';
         }
 
         $problem = OpcacheHeadroom::startupProblem((int) ini_get('opcache.memory_consumption'), (int) ini_get('opcache.interned_strings_buffer'));
 
         if ($problem !== null) {
             // Turning opcache on would only stop PHP before the pool could say why.
-            fwrite(STDERR, 'queue-prefork: not turning opcache on: ' . $problem . PHP_EOL);
-
-            return;
+            return $problem;
         }
 
         putenv(self::REEXEC_ENV . '=1');
 
         pcntl_exec(PHP_BINARY, ['-d', 'opcache.enable_cli=1', ...$argv]);
+
         // Only reached when exec failed: carry on without opcache.
+        return 'the pool could not re-execute PHP with opcache.enable_cli=1: ' . pcntl_strerror(pcntl_get_last_error());
     }
 }

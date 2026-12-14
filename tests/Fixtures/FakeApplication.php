@@ -9,7 +9,8 @@ use Symfony\Component\Console\Input\ArgvInput;
 /**
  * Stands in for a Laravel application in the pool tests. It records every
  * boot, command and signal as one JSON line, and its "queue:work" loops like
- * Laravel's worker: it fires the looping listeners and stops on SIGTERM.
+ * Laravel's worker: it fires the looping listeners and stops on SIGTERM. It is
+ * its own event dispatcher and logger, which record what they are given.
  */
 final class FakeApplication
 {
@@ -23,6 +24,22 @@ final class FakeApplication
     public function make(): self
     {
         return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    public function warning(string $message, array $context = []): void
+    {
+        $this->record('logged', ['level' => 'warning', 'message' => $message, 'context' => $context]);
+    }
+
+    /**
+     * @param  array<int, mixed>  $payload
+     */
+    public function dispatch(string $event, array $payload = []): void
+    {
+        $this->record('dispatched', ['name' => $event, 'payload' => $payload]);
     }
 
     public function listen(string $event, callable $listener): void
@@ -44,6 +61,13 @@ final class FakeApplication
         }
 
         if ($this->mode === 'crash') {
+            return 3;
+        }
+
+        if ($this->mode === 'crash-first' && ! file_exists($this->log . '.crashed')) {
+            // Only the first worker dies before its first loop.
+            touch($this->log . '.crashed');
+
             return 3;
         }
 
